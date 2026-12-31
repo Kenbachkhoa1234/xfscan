@@ -1,0 +1,20 @@
+# binaries
+/netprobe
+/netprobe.exe
+*.exe
+
+# output data
+/out/
+/out*/
+netprobe_out/
+*.ndjson
+results.txt
+summary.txt
+follow_*
+followups.txt
+follow_cmd.log
+
+# temp / editor
+*.tmp
+*.log
+.DS_Store
