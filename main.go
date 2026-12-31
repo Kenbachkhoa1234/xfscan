@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 // Default ports: nhóm port phổ biến + port thiết bị (cam/IoT/router).
 const defaultPorts = "21,22,23,25,53,80,110,111,135,139,143,161,389,443,445,465,514,587,631,873,993,995,1080,1433,1521,1883,2049,2181,2375,2376,3000,3306,3389,5000,5432,5672,5900,5984,6379,7001,8000,8008,8080,8081,8088,8443,8888,9000,9010,9020,9042,9090,9092,9200,9300,10250,11211,15672,27017,61616"
@@ -36,10 +36,19 @@ type Config struct {
 	Tools      string
 	Wordlist   string
 	NucleiTags string
+
+	Brute         bool
+	BruteUsers    string
+	BrutePasses   string
+	BruteThreads  int
+	BruteRate     int
+	BruteMax      int
+	BruteTimeout  time.Duration
+	BruteServices string
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, `netprobe %s - recon tool tu viet (host/port/banner/TLS/HTTP + auto follow-up)
+	fmt.Fprintf(os.Stderr, `netprobe %s - recon + brute + auto follow-up (tu viet)
 
 Usage:
   netprobe -h <target> [flags]
@@ -61,7 +70,7 @@ func main() {
 	flag.StringVar(&cfg.URL, "u", "", "URL web (vd http://192.168.2.4:8443) - tu them host/port va web follow-up")
 	flag.StringVar(&cfg.Ports, "p", defaultPorts, "ports: 22,80,443 | 1-1000 | all")
 	flag.IntVar(&cfg.Threads, "t", 600, "so worker quet port")
-	timeoutSec := flag.Int("time", 2, "timeout ket noi TCP (giay)")
+	timeoutSec := flag.Int("time", 3, "timeout ket noi TCP (giay)")
 	webSec := flag.Int("wt", 5, "timeout HTTP/TLS (giay)")
 	flag.IntVar(&cfg.Rate, "rate", 0, "gioi han ket noi/giay (0 = khong gioi han)")
 	flag.StringVar(&cfg.OutBase, "o", "netprobe_out", "thu muc output")
@@ -72,6 +81,15 @@ func main() {
 	flag.StringVar(&cfg.Tools, "tools", "nmap,nuclei,ffuf,nxc", "tool ngoai duoc phep auto chay")
 	flag.StringVar(&cfg.Wordlist, "wordlist", "", "wordlist cho ffuf")
 	flag.StringVar(&cfg.NucleiTags, "nuclei-tags", "hikvision,ezviz,camera,nvr,dvr,iot,exposure,config", "tags cho nuclei")
+
+	flag.BoolVar(&cfg.Brute, "brute", false, "thu credential: ssh,redis,smb,mysql,postgres,ftp,telnet,vnc")
+	flag.StringVar(&cfg.BruteUsers, "bu", "", "user list cho brute: file hoac 'root,admin' (default built-in)")
+	flag.StringVar(&cfg.BrutePasses, "bp", "", "pass list cho brute: file hoac 'admin,123456' (default built-in)")
+	flag.IntVar(&cfg.BruteThreads, "bt", 8, "so worker brute")
+	flag.IntVar(&cfg.BruteRate, "brate", 20, "gioi han attempt/giay cho brute (0 = khong gioi han)")
+	flag.IntVar(&cfg.BruteMax, "bmax", 200, "so attempt toi da moi host:port (0 = khong gioi han)")
+	btSec := flag.Int("btime", 5, "timeout moi attempt brute (giay)")
+	flag.StringVar(&cfg.BruteServices, "bsvc", "ssh,redis,smb,mysql,postgres,ftp,telnet,vnc", "service brute duoc phep")
 	flag.Usage = usage
 	flag.Parse()
 
@@ -82,11 +100,18 @@ func main() {
 
 	cfg.Timeout = time.Duration(*timeoutSec) * time.Second
 	cfg.WebTimeout = time.Duration(*webSec) * time.Second
+	cfg.BruteTimeout = time.Duration(*btSec) * time.Second
+	if cfg.BruteTimeout <= 0 {
+		cfg.BruteTimeout = 5 * time.Second
+	}
+	if cfg.BruteThreads < 1 {
+		cfg.BruteThreads = 1
+	}
 	if cfg.Threads < 1 {
 		cfg.Threads = 1
 	}
 	if cfg.Timeout <= 0 {
-		cfg.Timeout = 2 * time.Second
+		cfg.Timeout = 3 * time.Second
 	}
 	if cfg.WebTimeout <= 0 {
 		cfg.WebTimeout = 5 * time.Second
@@ -206,7 +231,7 @@ func main() {
 	open := scanPorts(cfg, targets, ports)
 	if len(open) == 0 {
 		fmt.Fprintln(os.Stderr, "khong tim thay port mo")
-		writeSummary(cfg, outdir, nil, 0, 0)
+		writeSummary(cfg, outdir, nil, 0, 0, nil)
 		return
 	}
 
@@ -235,13 +260,19 @@ func main() {
 		fmt.Printf("%s result: %s\n", cyan(cfg, "[*]"), strings.Join(nonEmpty(ndjsonPath, txtPath), "  |  "))
 	}
 
-	// ---- stage 3: auto follow-up ----
+	// ---- stage 3: brute (neu bat) ----
+	var hits []BruteHit
+	if cfg.Brute {
+		hits = runBrute(cfg, results, outdir)
+	}
+
+	// ---- stage 4: auto follow-up ----
 	if !cfg.NoFollow {
 		runFollowups(cfg, results, seedURL, outdir)
 	}
 
 	// summary file
-	writeSummary(cfg, outdir, results, countHosts(results), webCount)
+	writeSummary(cfg, outdir, results, countHosts(results), webCount, hits)
 }
 
 func readLines(path string) ([]string, error) {

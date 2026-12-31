@@ -79,15 +79,24 @@ func runFollowups(cfg *Config, results []Result, seedURL, outdir string) {
 		for _, h := range hosts {
 			ports := fc.byHost[h]
 			out := filepath.Join(outdir, "follow_nmap_"+sanitizeLabel(h)+".txt")
+			scripts := "ssl-cert,http-title,http-headers,http-methods,banner"
+			if containsInt(ports, 445) {
+				scripts += ",smb-os-discovery,smb-security-mode,smb2-security-mode,smb-vuln-ms17-010,smb-enum-shares"
+			}
 			args := []string{
 				"-sV", "-Pn", "--version-light", "-T4",
-				"--host-timeout", "120s",
+				"--host-timeout", "75s",
 				"-p", joinInts(ports),
-				"--script", "ssl-cert,http-title,http-headers,http-methods,banner",
+				"--script", scripts,
 				"-oN", out, h,
 			}
 			logf("nmap %s (%d port) -> %s", h, len(ports), out)
 			fc.exec("nmap", args, out, 240*time.Second, false)
+			if containsInt(ports, 445) && commandExists("smbclient") {
+				sout := filepath.Join(outdir, "follow_smbclient_"+sanitizeLabel(h)+".txt")
+				logf("smbclient -L //%s -N -> %s", h, sout)
+				fc.execNoFile("smbclient", []string{"-L", "//" + h, "-N", "-m", "SMB3"}, sout, 30*time.Second)
+			}
 		}
 	}
 

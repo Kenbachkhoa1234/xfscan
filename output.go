@@ -33,8 +33,8 @@ func red(cfg *Config, s string) string    { return color(cfg, "31", s) }
 func dim(cfg *Config, s string) string    { return color(cfg, "90", s) }
 
 func printBanner(cfg *Config) {
-	fmt.Printf("%s\n", cyan(cfg, "netprobe "+version+" - recon + auto follow-up"))
-	fmt.Printf("%s\n", dim(cfg, "own scanner: port/banner/TLS/HTTP -> nmap/nuclei/ffuf/nxc"))
+	fmt.Printf("%s\n", cyan(cfg, "netprobe "+version+" - recon + brute + auto follow-up"))
+	fmt.Printf("%s\n", dim(cfg, "own scanner: port/banner/TLS/HTTP -> brute -> nmap/nuclei/ffuf/nxc"))
 }
 
 func formatResult(cfg *Config, r Result) string {
@@ -139,10 +139,10 @@ func formatPlain(r Result) string {
 	return fmt.Sprintf("%s:%d %s", r.Host, r.Port, strings.Join(parts, " | "))
 }
 
-func writeSummary(cfg *Config, outdir string, results []Result, hostCount, webCount int) {
+func writeSummary(cfg *Config, outdir string, results []Result, hostCount, webCount int, hits []BruteHit) {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "netprobe %s - %s\n", version, time.Now().Format("2006-01-02 15:04:05"))
-	fmt.Fprintf(&sb, "hosts=%d open_ports=%d web=%d\n\n", hostCount, len(results), webCount)
+	fmt.Fprintf(&sb, "hosts=%d open_ports=%d web=%d brute_hits=%d\n\n", hostCount, len(results), webCount, len(hits))
 	lastHost := ""
 	for _, r := range results {
 		if r.Host != lastHost {
@@ -153,6 +153,12 @@ func writeSummary(cfg *Config, outdir string, results []Result, hostCount, webCo
 			lastHost = r.Host
 		}
 		fmt.Fprintf(&sb, "  %s\n", formatPlain(r))
+	}
+	if len(hits) > 0 {
+		sb.WriteString("\nbrute hits:\n")
+		for _, h := range hits {
+			fmt.Fprintf(&sb, "  %s %s:%d user=%q pass=%q %s\n", h.Service, h.Host, h.Port, h.Username, h.Password, h.Detail)
+		}
 	}
 	_ = os.WriteFile(filepath.Join(outdir, "summary.txt"), []byte(sb.String()), 0644)
 }

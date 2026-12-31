@@ -34,13 +34,14 @@ type HTTPInfo struct {
 }
 
 type Result struct {
-	Host    string    `json:"host"`
-	Port    int       `json:"port"`
-	Service string    `json:"service,omitempty"`
-	Device  string    `json:"device,omitempty"`
-	Banner  string    `json:"banner,omitempty"`
-	TLS     *TLSInfo  `json:"tls,omitempty"`
-	HTTP    *HTTPInfo `json:"http,omitempty"`
+	Host      string    `json:"host"`
+	Port      int       `json:"port"`
+	Service   string    `json:"service,omitempty"`
+	PortGuess string    `json:"port_guess,omitempty"`
+	Device    string    `json:"device,omitempty"`
+	Banner    string    `json:"banner,omitempty"`
+	TLS       *TLSInfo  `json:"tls,omitempty"`
+	HTTP      *HTTPInfo `json:"http,omitempty"`
 }
 
 type job struct {
@@ -104,10 +105,19 @@ func scanPorts(cfg *Config, targets []string, ports []int) []Result {
 				if limiter != nil {
 					<-limiter
 				}
-				conn, err := dialer.Dial("tcp", net.JoinHostPort(j.host, strconv.Itoa(j.port)))
-				if err == nil {
-					_ = conn.Close()
-					results <- Result{Host: j.host, Port: j.port}
+				addr := net.JoinHostPort(j.host, strconv.Itoa(j.port))
+				for attempt := 0; attempt < 2; attempt++ {
+					conn, err := dialer.Dial("tcp", addr)
+					if err == nil {
+						_ = conn.Close()
+						results <- Result{Host: j.host, Port: j.port}
+						break
+					}
+					// chi retry 1 lan khi timeout (mang chop chon), refused thi thoi
+					if ne, ok := err.(net.Error); ok && ne.Timeout() && attempt == 0 {
+						continue
+					}
+					break
 				}
 			}
 		}()
@@ -230,24 +240,56 @@ func fingerprint(cfg *Config, r Result) Result {
 	banner := grabBanner(cfg, r.Host, r.Port)
 	r.Banner = banner
 	if r.Service == "" {
-		r.Service = serviceFromBanner(r.Port, banner)
+		svc, confirmed := serviceFromBanner(r.Port, banner)
+		r.Service = svc
+		if !confirmed {
+			if g, ok := portService[r.Port]; ok {
+				r.PortGuess = g
+			}
+		}
 	}
 	// Port la (vd web UI chay port random): thu HTTP/TLS de khong bo sot.
 	if r.Service == "unknown" {
 		ti, hi := probeWeb(cfg, r.Host, r.Port)
 		if hi != nil || ti != nil {
 			r.TLS, r.HTTP = ti, hi
-			if hi != nil {
-				r.Service = "http"
-				if ti != nil || strings.HasPrefix(strings.ToLower(hi.URL), "https://") {
-					r.Service = "https"
-				}
-			} else {
+			r.Service = "http"
+			if hi != nil && (ti != nil || strings.HasPrefix(strings.ToLower(hi.URL), "https://")) {
+				r.Service = "https"
+			} else if ti != nil && hi == nil {
 				r.Service = "tls"
 			}
+			r.PortGuess = ""
+		} else if svc, ok := probeRedis(cfg, r.Host, r.Port); ok {
+			r.Service = svc
+			r.PortGuess = ""
 		}
 	}
 	return r
+}
+
+// probeRedis thu PING tren port chua xac dinh (redis cluster hay chay port la).
+func probeRedis(cfg *Config, host string, port int) (string, bool) {
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), cfg.Timeout)
+	if err != nil {
+		return "", false
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(cfg.Timeout))
+	if _, err := conn.Write([]byte("PING\r\n")); err != nil {
+		return "", false
+	}
+	buf := make([]byte, 256)
+	n, _ := conn.Read(buf)
+	if n <= 0 {
+		return "", false
+	}
+	reply := sanitizeBanner(buf[:n])
+	if strings.HasPrefix(reply, "+PONG") || strings.HasPrefix(reply, "-NOAUTH") ||
+		strings.HasPrefix(reply, "-ERR") || strings.HasPrefix(reply, "-WRONGPASS") {
+		return "redis", true
+	}
+	return "", false
 }
 
 func probeWeb(cfg *Config, host string, port int) (*TLSInfo, *HTTPInfo) {
@@ -394,39 +436,38 @@ func sanitizeBanner(b []byte) string {
 	return strings.TrimSpace(sb.String())
 }
 
-func serviceFromBanner(port int, banner string) string {
+func serviceFromBanner(port int, banner string) (string, bool) {
 	lb := strings.ToLower(banner)
 	switch {
 	case strings.HasPrefix(banner, "SSH-"):
-		return "ssh"
+		return "ssh", true
 	case strings.Contains(lb, "mysql"):
-		return "mysql"
-	case strings.HasPrefix(banner, "+PONG") || strings.HasPrefix(banner, "-NOAUTH") || strings.Contains(lb, "redis"):
-		return "redis"
+		return "mysql", true
+	case strings.HasPrefix(banner, "+PONG") || strings.HasPrefix(banner, "-NOAUTH") ||
+		strings.HasPrefix(banner, "-WRONGPASS") || strings.HasPrefix(banner, "-ERR") ||
+		strings.Contains(lb, "redis"):
+		return "redis", true
 	case strings.HasPrefix(banner, "VERSION "):
-		return "memcached"
+		return "memcached", true
 	case strings.HasPrefix(banner, "+OK"):
-		return "pop3"
+		return "pop3", true
 	case strings.HasPrefix(banner, "* OK"):
-		return "imap"
+		return "imap", true
 	case strings.Contains(banner, "RFB"):
-		return "vnc"
+		return "vnc", true
 	case strings.HasPrefix(banner, "220"):
 		if s, ok := portService[port]; ok {
-			return s
+			return s, true
 		}
-		return "ftp/smtp"
+		return "ftp/smtp", true
 	case strings.Contains(lb, "smtp"):
-		return "smtp"
+		return "smtp", true
 	case strings.Contains(lb, "ftp"):
-		return "ftp"
+		return "ftp", true
 	case strings.Contains(lb, "mongodb"):
-		return "mongodb"
+		return "mongodb", true
 	}
-	if s, ok := portService[port]; ok {
-		return s
-	}
-	return "unknown"
+	return "unknown", false
 }
 
 func guessDevice(r *Result) string {
