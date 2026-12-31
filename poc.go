@@ -195,6 +195,9 @@ func pocForResult(cfg *Config, r Result, client *http.Client) []POCHit {
 		}
 	case port == 9200 || svc == "elasticsearch":
 		st, body, err := httpGET(client, fmt.Sprintf("http://%s:%d/", r.Host, port), 256*1024)
+		if err != nil || st == 400 {
+			st, body, err = httpGET(client, fmt.Sprintf("https://%s:%d/", r.Host, port), 256*1024)
+		}
 		if err == nil && st == 200 {
 			var d struct {
 				ClusterName string `json:"cluster_name"`
@@ -254,6 +257,14 @@ func pocForResult(cfg *Config, r Result, client *http.Client) []POCHit {
 	case port == 21 || svc == "ftp":
 		if detail, ok := pocFTPAnon(r.Host, port, cfg.BruteTimeout); ok {
 			add("ftp-anonymous", "medium", detail)
+		}
+	case port == 8161 || svc == "activemq":
+		if ok, detail, _ := activemqNoAuth(r.Host, port, cfg.BruteTimeout); ok {
+			add("activemq-unauth", "high", detail)
+		}
+	case port == 5000:
+		if h := pocDockerRegistry(client, r.Host, port); h != nil {
+			hits = append(hits, *h)
 		}
 	}
 
@@ -363,6 +374,29 @@ func pocKibana(client *http.Client, host string, port int) *POCHit {
 		detail += " status=" + d.Status.Overall.Level
 	}
 	return &POCHit{Host: host, Port: port, Name: "kibana-unauth", Severity: "high", Detail: detail}
+}
+
+func pocDockerRegistry(client *http.Client, host string, port int) *POCHit {
+	u := fmt.Sprintf("http://%s:%d/v2/_catalog", host, port)
+	st, body, err := httpGET(client, u, 512*1024)
+	if err != nil || st != 200 {
+		return nil
+	}
+	var d struct {
+		Repositories []string `json:"repositories"`
+	}
+	if json.Unmarshal(body, &d) != nil || d.Repositories == nil {
+		return nil
+	}
+	repos := "0 repo"
+	if len(d.Repositories) > 0 {
+		repos = fmt.Sprintf("%d repo: %s", len(d.Repositories), strings.Join(d.Repositories, ","))
+		if len(repos) > 120 {
+			repos = repos[:120] + "..."
+		}
+	}
+	return &POCHit{Host: host, Port: port, Name: "docker-registry-unauth", Severity: "high",
+		Detail: "registry /v2/_catalog khong can auth (" + repos + ")"}
 }
 
 func pocMinio(client *http.Client, host string, port int) *POCHit {

@@ -39,6 +39,7 @@ type Result struct {
 	Service   string    `json:"service,omitempty"`
 	PortGuess string    `json:"port_guess,omitempty"`
 	Device    string    `json:"device,omitempty"`
+	MAC       string    `json:"mac,omitempty"`
 	Banner    string    `json:"banner,omitempty"`
 	TLS       *TLSInfo  `json:"tls,omitempty"`
 	HTTP      *HTTPInfo `json:"http,omitempty"`
@@ -55,7 +56,7 @@ var webCandidates = map[int]bool{
 	8000: true, 8008: true, 8080: true, 8081: true, 8088: true, 8443: true,
 	8888: true, 9000: true, 9010: true, 9020: true, 9090: true, 9200: true,
 	9443: true, 10250: true, 15672: true, 15671: true, 2375: true, 2376: true, 5984: true,
-	2379: true, 6443: true, 5601: true,
+	2379: true, 6443: true, 5601: true, 8161: true,
 }
 
 // Port mà TLS là giao thức đầu tiên cần thử.
@@ -76,7 +77,7 @@ var portService = map[int]string{
 	5984: "couchdb", 6379: "redis", 7001: "weblogic", 9042: "cassandra",
 	9092: "kafka", 9200: "elasticsearch", 9300: "elasticsearch",
 	11211: "memcached", 15672: "rabbitmq-mgmt", 27017: "mongodb",
-	61616: "activemq", 10250: "kubelet", 2375: "docker", 2376: "docker-tls",
+	61616: "activemq-openwire", 8161: "activemq", 10250: "kubelet", 2375: "docker", 2376: "docker-tls",
 }
 
 var titleRe = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
@@ -165,7 +166,19 @@ func enrichResults(cfg *Config, open []Result) []Result {
 			defer wg.Done()
 			for r := range in {
 				rr := fingerprint(cfg, r)
-				rr.Device = guessDevice(&rr)
+				if rr.Device == "" {
+					rr.Device = guessDevice(&rr)
+				}
+				if rr.Host != "127.0.0.1" && rr.Host != "::1" {
+					rr.MAC = macFromARP(rr.Host)
+					if v := vendorFromMAC(rr.MAC); v != "" && !deviceVendorRedundant(rr.Device, v) {
+						if rr.Device == "" {
+							rr.Device = v
+						} else {
+							rr.Device += " / " + v
+						}
+					}
+				}
 				out <- rr
 			}
 		}()
@@ -200,6 +213,14 @@ func fingerprint(cfg *Config, r Result) Result {
 		return r
 	case 3389:
 		r.Service = "rdp"
+		if b, ti := rdpProbe(r.Host, r.Port, cfg.Timeout); b != "" || ti != nil {
+			if b != "" {
+				r.Banner = b
+			}
+			if ti != nil {
+				r.TLS = ti
+			}
+		}
 		return r
 	case 135:
 		r.Service = "msrpc"
@@ -510,7 +531,50 @@ func serviceFromBanner(port int, banner string) (string, bool) {
 	return "unknown", false
 }
 
+func deviceVendorRedundant(device, vendor string) bool {
+	if device == "" {
+		return false
+	}
+	d := strings.ToLower(device)
+	for _, tok := range strings.Split(strings.ToLower(vendor), "/") {
+		tok = strings.TrimSpace(tok)
+		if tok != "" && strings.Contains(d, tok) {
+			return true
+		}
+	}
+	return false
+}
+
 func guessDevice(r *Result) string {
+	lb := strings.ToLower(r.Banner)
+	if r.Service == "snmp" || strings.Contains(strings.ToLower(r.Service), "snmp") {
+		switch {
+		case strings.Contains(lb, "routeros"), strings.Contains(lb, "mikrotik"):
+			return "MikroTik"
+		case strings.Contains(lb, "cisco"):
+			return "Cisco"
+		case strings.Contains(lb, "huawei"):
+			return "Huawei"
+		case strings.Contains(lb, "zte"):
+			return "ZTE"
+		case strings.Contains(lb, "hikvision"):
+			return "Hikvision"
+		case strings.Contains(lb, "dahua"):
+			return "Dahua"
+		case strings.Contains(lb, "ezviz"):
+			return "EZVIZ (camera/IoT)"
+		case strings.Contains(lb, "synology"):
+			return "Synology"
+		case strings.Contains(lb, "ubiquiti"):
+			return "Ubiquiti"
+		case strings.Contains(lb, "tp-link"):
+			return "TP-Link"
+		case strings.Contains(lb, "linux"):
+			return "Linux (SNMP)"
+		case strings.Contains(lb, "windows"):
+			return "Windows (SNMP)"
+		}
+	}
 	if r.TLS != nil {
 		s := strings.ToLower(r.TLS.Subject + " " + r.TLS.Issuer)
 		switch {

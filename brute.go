@@ -74,6 +74,10 @@ func normalizeBruteSvc(s string) string {
 		return "rabbitmq"
 	case "cql":
 		return "cassandra"
+	case "amq", "activemq-web", "activemq_web":
+		return "activemq"
+	case "es", "elastic":
+		return "elasticsearch"
 	}
 	return s
 }
@@ -83,6 +87,7 @@ func bruteServiceFor(r Result) string {
 	switch svc {
 	case "ssh", "redis", "smb", "mysql", "postgres", "mssql", "mongodb", "ldap",
 		"smtp", "pop3", "imap", "snmp", "mqtt", "kafka", "cassandra", "rabbitmq",
+		"activemq", "elasticsearch", "rdp",
 		"ftp", "telnet", "vnc", "web":
 		if svc == "web" {
 			if r.HTTP != nil && strings.Contains(strings.ToLower(r.HTTP.Auth), "basic") {
@@ -91,6 +96,14 @@ func bruteServiceFor(r Result) string {
 			return ""
 		}
 		return svc
+	}
+	switch r.Port {
+	case 8161:
+		return "activemq"
+	case 9200:
+		return "elasticsearch"
+	case 15672, 15671:
+		return "rabbitmq"
 	}
 	if r.HTTP != nil && strings.Contains(strings.ToLower(r.HTTP.Auth), "basic") {
 		return "web"
@@ -128,6 +141,12 @@ func bruteServiceFor(r Result) string {
 		return "cassandra"
 	case 15672, 15671:
 		return "rabbitmq"
+	case 3389:
+		return "rdp"
+	case 8161:
+		return "activemq"
+	case 9200:
+		return "elasticsearch"
 	case 21:
 		return "ftp"
 	case 23:
@@ -482,6 +501,12 @@ func bruteAttempt(cfg *Config, svc, host string, port int, user, pass string, ti
 		return cassandraAttempt(host, port, user, pass, timeout)
 	case "rabbitmq":
 		return rabbitAttempt(host, port, user, pass, timeout)
+	case "activemq":
+		return activemqAttempt(host, port, user, pass, timeout)
+	case "elasticsearch":
+		return elasticsearchAttempt(host, port, user, pass, timeout)
+	case "rdp":
+		return rdpAttempt(host, port, user, pass, timeout)
 	}
 	return attemptFail, "unsupported"
 }
@@ -508,6 +533,12 @@ func brutePrecheck(cfg *Config, svc, host string, port int) (bool, string) {
 		return ok, detail
 	case "rabbitmq":
 		ok, detail, _ := rabbitNoAuth(host, port, cfg.BruteTimeout)
+		return ok, detail
+	case "activemq":
+		ok, detail, _ := activemqNoAuth(host, port, cfg.BruteTimeout)
+		return ok, detail
+	case "elasticsearch":
+		ok, detail, _ := elasticsearchNoAuth(host, port, cfg.BruteTimeout)
 		return ok, detail
 	}
 	return false, ""

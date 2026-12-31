@@ -46,6 +46,9 @@ func formatResult(cfg *Config, r Result) string {
 	if r.Device != "" {
 		parts = append(parts, yellow(cfg, r.Device))
 	}
+	if r.MAC != "" {
+		parts = append(parts, "mac="+r.MAC)
+	}
 	if r.HTTP != nil {
 		s := fmt.Sprintf("http=%d", r.HTTP.Status)
 		if r.HTTP.Server != "" {
@@ -112,6 +115,9 @@ func formatPlain(r Result) string {
 	}
 	if r.Device != "" {
 		parts = append(parts, r.Device)
+	}
+	if r.MAC != "" {
+		parts = append(parts, "mac="+r.MAC)
 	}
 	if r.HTTP != nil {
 		s := fmt.Sprintf("http=%d", r.HTTP.Status)

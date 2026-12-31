@@ -50,7 +50,7 @@ func writeReport(cfg *Config, outdir string, results []Result, hostCount, webCou
 			if lastHost != "" {
 				sb.WriteString("\n")
 			}
-			fmt.Fprintf(&sb, "### %s\n\n| Port | Service | Device | HTTP | Banner |\n|---|---|---|---|---|\n", r.Host)
+			fmt.Fprintf(&sb, "### %s\n\n| Port | Service | Device | MAC | HTTP | Banner |\n|---|---|---|---|---|---|\n", r.Host)
 			lastHost = r.Host
 		}
 		httpInfo := ""
@@ -67,7 +67,7 @@ func writeReport(cfg *Config, outdir string, results []Result, hostCount, webCou
 		if banner == "" && r.TLS != nil {
 			banner = "cert: " + r.TLS.Subject
 		}
-		fmt.Fprintf(&sb, "| %d | %s | %s | %s | %s |\n", r.Port, mdCell(r.Service), mdCell(r.Device), mdCell(httpInfo), mdCell(banner))
+		fmt.Fprintf(&sb, "| %d | %s | %s | %s | %s | %s |\n", r.Port, mdCell(r.Service), mdCell(r.Device), mdCell(r.MAC), mdCell(httpInfo), mdCell(banner))
 	}
 	_ = os.WriteFile(filepath.Join(outdir, "report.md"), []byte(sb.String()), 0644)
 }
