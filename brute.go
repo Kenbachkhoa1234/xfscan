@@ -70,6 +70,10 @@ func normalizeBruteSvc(s string) string {
 		return "imap"
 	case "ldaps":
 		return "ldap"
+	case "rabbitmq-mgmt", "rabbitmq-mgmt-tls", "rabbitmq_mgmt":
+		return "rabbitmq"
+	case "cql":
+		return "cassandra"
 	}
 	return s
 }
@@ -78,7 +82,8 @@ func bruteServiceFor(r Result) string {
 	svc := normalizeBruteSvc(r.Service)
 	switch svc {
 	case "ssh", "redis", "smb", "mysql", "postgres", "mssql", "mongodb", "ldap",
-		"smtp", "pop3", "imap", "snmp", "ftp", "telnet", "vnc", "web":
+		"smtp", "pop3", "imap", "snmp", "mqtt", "kafka", "cassandra", "rabbitmq",
+		"ftp", "telnet", "vnc", "web":
 		if svc == "web" {
 			if r.HTTP != nil && strings.Contains(strings.ToLower(r.HTTP.Auth), "basic") {
 				return "web"
@@ -115,6 +120,14 @@ func bruteServiceFor(r Result) string {
 		return "imap"
 	case 161:
 		return "snmp"
+	case 1883:
+		return "mqtt"
+	case 9092:
+		return "kafka"
+	case 9042:
+		return "cassandra"
+	case 15672, 15671:
+		return "rabbitmq"
 	case 21:
 		return "ftp"
 	case 23:
@@ -461,6 +474,14 @@ func bruteAttempt(cfg *Config, svc, host string, port int, user, pass string, ti
 		return snmpAttempt(host, port, pass, timeout)
 	case "smb":
 		return smbAttempt(host, port, user, pass, timeout)
+	case "mqtt":
+		return mqttAttempt(host, port, user, pass, timeout)
+	case "kafka":
+		return kafkaAttempt(host, port, user, pass, timeout)
+	case "cassandra":
+		return cassandraAttempt(host, port, user, pass, timeout)
+	case "rabbitmq":
+		return rabbitAttempt(host, port, user, pass, timeout)
 	}
 	return attemptFail, "unsupported"
 }
@@ -475,6 +496,18 @@ func brutePrecheck(cfg *Config, svc, host string, port int) (bool, string) {
 		return ok, detail
 	case "mongodb":
 		ok, detail, _ := mongoNoAuth(host, port, cfg.BruteTimeout)
+		return ok, detail
+	case "mqtt":
+		ok, detail, _ := mqttNoAuth(host, port, cfg.BruteTimeout)
+		return ok, detail
+	case "kafka":
+		ok, detail, _ := kafkaNoAuth(host, port, cfg.BruteTimeout)
+		return ok, detail
+	case "cassandra":
+		ok, detail, _ := cassandraNoAuth(host, port, cfg.BruteTimeout)
+		return ok, detail
+	case "rabbitmq":
+		ok, detail, _ := rabbitNoAuth(host, port, cfg.BruteTimeout)
 		return ok, detail
 	}
 	return false, ""

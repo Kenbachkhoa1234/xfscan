@@ -218,15 +218,29 @@ func pocForResult(cfg *Config, r Result, client *http.Client) []POCHit {
 				add("couchdb-unauth", "high", fmt.Sprintf("couchdb khong can auth (%d db)", len(dbs)))
 			}
 		}
-	case port == 15672 || svc == "rabbitmq-mgmt":
-		st, body, err := httpGET(client, fmt.Sprintf("http://%s:%d/api/overview", r.Host, port), 256*1024)
-		if err == nil && st == 200 {
-			var d struct {
-				RabbitVersion string `json:"rabbitmq_version"`
-			}
-			if json.Unmarshal(body, &d) == nil && d.RabbitVersion != "" {
-				add("rabbitmq-mgmt-unauth", "high", "rabbitmq "+d.RabbitVersion+" khong can auth")
-			}
+	case port == 15672 || port == 15671 || svc == "rabbitmq-mgmt" || svc == "rabbitmq":
+		if ok, detail, _ := rabbitNoAuth(r.Host, port, cfg.BruteTimeout); ok {
+			add("rabbitmq-mgmt-unauth", "high", detail)
+		}
+	case port == 1883 || svc == "mqtt":
+		if ok, detail, _ := mqttNoAuth(r.Host, port, cfg.BruteTimeout); ok {
+			add("mqtt-anonymous", "medium", detail)
+		}
+	case port == 9042 || svc == "cassandra":
+		if ok, detail, _ := cassandraNoAuth(r.Host, port, cfg.BruteTimeout); ok {
+			add("cassandra-unauth", "high", detail)
+		}
+	case port == 9092 || svc == "kafka":
+		if ok, detail, _ := kafkaNoAuth(r.Host, port, cfg.BruteTimeout); ok {
+			add("kafka-noauth", "medium", detail)
+		}
+	case port == 5601 || svc == "kibana":
+		if h := pocKibana(client, r.Host, port); h != nil {
+			hits = append(hits, *h)
+		}
+	case port == 9000:
+		if h := pocMinio(client, r.Host, port); h != nil {
+			hits = append(hits, *h)
 		}
 	case port == 10250 || svc == "kubelet":
 		st, body, err := httpGET(client, fmt.Sprintf("https://%s:%d/pods", r.Host, port), 512*1024)
@@ -307,11 +321,15 @@ func tcpExchange(host string, port int, req string, timeout time.Duration, max i
 func pocHTTP(client *http.Client, u string) *POCHit { return nil }
 
 func httpGET(client *http.Client, u string, limit int64) (int, []byte, error) {
+	return httpGETUA(client, u, "Mozilla/5.0 (compatible; netprobe/"+version+")", limit)
+}
+
+func httpGETUA(client *http.Client, u, ua string, limit int64) (int, []byte, error) {
 	req, err := http.NewRequest(http.MethodGet, u, nil)
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; netprobe/"+version+")")
+	req.Header.Set("User-Agent", ua)
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, err
@@ -319,6 +337,45 @@ func httpGET(client *http.Client, u string, limit int64) (int, []byte, error) {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
 	return resp.StatusCode, body, nil
+}
+
+func pocKibana(client *http.Client, host string, port int) *POCHit {
+	u := fmt.Sprintf("http://%s:%d/api/status", host, port)
+	st, body, err := httpGET(client, u, 512*1024)
+	if err != nil || st != 200 {
+		return nil
+	}
+	var d struct {
+		Version struct {
+			Number string `json:"number"`
+		} `json:"version"`
+		Status struct {
+			Overall struct {
+				Level string `json:"level"`
+			} `json:"overall"`
+		} `json:"status"`
+	}
+	if json.Unmarshal(body, &d) != nil || d.Version.Number == "" {
+		return nil
+	}
+	detail := "kibana " + d.Version.Number
+	if d.Status.Overall.Level != "" {
+		detail += " status=" + d.Status.Overall.Level
+	}
+	return &POCHit{Host: host, Port: port, Name: "kibana-unauth", Severity: "high", Detail: detail}
+}
+
+func pocMinio(client *http.Client, host string, port int) *POCHit {
+	u := fmt.Sprintf("http://%s:%d/", host, port)
+	st, body, err := httpGET(client, u, 256*1024)
+	if err != nil || st != 200 {
+		return nil
+	}
+	if strings.Contains(string(body), "ListAllMyBucketsResult") {
+		return &POCHit{Host: host, Port: port, Name: "minio-unauth", Severity: "high",
+			Detail: "minio S3 cho list buckets khong can auth"}
+	}
+	return nil
 }
 
 func pocDocker(client *http.Client, host string, port int) *POCHit {
@@ -406,6 +463,18 @@ func pocWebChecks(cfg *Config, client *http.Client, r Result) []POCHit {
 	checkMarkers("debug/pprof/", "pprof-exposure", "low", "types of profiles available")
 	checkMarkers("ISAPI/System/deviceInfo", "hikvision-isapi-unauth", "high", "<deviceinfo", "<devicename")
 	checkMarkers("cgi-bin/magicBox.cgi?action=getDeviceType", "dahua-cgi-unauth", "medium", "devicetype=")
+	checkMarkers("WEB-INF/web.xml", "webxml-exposure", "high", "<web-app")
+	checkMarkers("server-info", "apache-server-info", "low", "apache server information")
+	checkMarkers("nginx_status", "nginx-status", "low", "active connections:")
+	checkMarkers("debug/vars", "expvar-exposure", "medium", `"memstats"`, `"cmdline"`)
+	checkMarkers("jolokia/version", "jolokia-exposure", "medium", `"agenttype"`)
+	checkMarkers("manager/html", "tomcat-manager", "medium", "tomcat web application manager")
+	checkMarkers("solr/admin/info/system", "solr-unauth", "high", "solr-spec-version")
+	checkMarkers("actuator/gateway/routes", "spring-gateway-routes", "high", `"predicate"`, `"route_id"`)
+	checkMarkers("phpmyadmin/", "phpmyadmin-exposure", "medium", "phpmyadmin")
+	checkMarkers("adminer.php", "adminer-exposure", "medium", "adminer")
+	checkMarkers("cgi-bin/luci/", "openwrt-luci", "low", "lua configuration interface", "luci-static")
+	checkMarkers("metrics", "prometheus-metrics", "low", "go_gc_duration_seconds", "process_cpu_seconds", "node_cpu_seconds_total")
 
 	// .env check rieng (tranh false positive voi trang HTML)
 	if st, body, err := httpGET(client, base+".env", 256*1024); err == nil && st == 200 && len(body) > 0 {
@@ -415,15 +484,51 @@ func pocWebChecks(cfg *Config, client *http.Client, r Result) []POCHit {
 		}
 	}
 
-	// Apache 2.4.49/2.4.50 path traversal (CVE-2021-41773)
+	// .DS_Store
+	if st, body, err := httpGET(client, base+".DS_Store", 64*1024); err == nil && st == 200 &&
+		len(body) >= 8 && strings.Contains(string(body), "Bud1") {
+		add("ds-store-exposure", "low", base+".DS_Store")
+	}
+
+	// backup zip / sql dump
+	for _, name := range []string{"backup.zip", "www.zip", "db.sql", "backup.sql"} {
+		u := base + name
+		st, body, err := httpGET(client, u, 512*1024)
+		if err != nil || st != 200 || len(body) < 16 {
+			continue
+		}
+		if name == "backup.zip" || name == "www.zip" {
+			if body[0] == 'P' && body[1] == 'K' {
+				add("backup-exposure", "high", u)
+			}
+		} else {
+			lb := strings.ToLower(string(body))
+			if !strings.Contains(lb, "<html") && (strings.Contains(lb, "create table") || strings.Contains(lb, "insert into")) {
+				add("sql-dump-exposure", "high", u)
+			}
+		}
+	}
+
 	server := ""
 	if r.HTTP != nil {
 		server = r.HTTP.Server
 	}
+	// Apache 2.4.49/2.4.50 path traversal (CVE-2021-41773)
 	if strings.Contains(server, "Apache/2.4.49") || strings.Contains(server, "Apache/2.4.50") {
 		u := base + "cgi-bin/.%2e/.%2e/.%2e/.%2e/etc/passwd"
 		if st, body, err := httpGET(client, u, 64*1024); err == nil && st == 200 && strings.Contains(string(body), "root:x:") {
 			add("cve-2021-41773", "critical", u)
+		}
+	}
+	// Shellshock (CVE-2014-6271) - echo marker, khong tac dong gi
+	if strings.Contains(server, "Apache") {
+		ua := "() { :;}; echo; echo NETPROBE_SHOCK"
+		for _, path := range []string{"cgi-bin/status", "cgi-bin/test.cgi", "cgi-bin/printenv"} {
+			u := base + path
+			st, body, err := httpGETUA(client, u, ua, 64*1024)
+			if err == nil && st == 200 && strings.Contains(string(body), "NETPROBE_SHOCK") {
+				add("cve-2014-6271", "critical", u)
+			}
 		}
 	}
 	return hits

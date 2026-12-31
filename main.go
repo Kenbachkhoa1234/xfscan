@@ -13,10 +13,10 @@ import (
 	"time"
 )
 
-const version = "0.3.0"
+const version = "0.4.0"
 
 // Default ports: nhóm port phổ biến + port thiết bị (cam/IoT/router).
-const defaultPorts = "21,22,23,25,53,80,110,111,135,139,143,161,389,443,445,465,514,587,631,636,873,993,995,1080,1433,1521,1883,2049,2181,2375,2376,2379,3000,3306,3389,5000,5432,5672,5900,5984,6379,6443,7001,8000,8008,8080,8081,8088,8443,8888,9000,9010,9020,9042,9090,9092,9200,9300,10250,11211,15672,27017,61616"
+const defaultPorts = "21,22,23,25,53,80,110,111,135,139,143,161,389,443,445,465,514,587,631,636,873,993,995,1080,1433,1521,1883,2049,2181,2375,2376,2379,3000,5601,3306,3389,5000,5432,5672,5900,5984,6379,6443,7001,8000,8008,8080,8081,8088,8443,8888,9000,9010,9020,9042,9090,9092,9200,9300,10250,11211,15671,15672,27017,61616"
 
 type Config struct {
 	Host       string
@@ -85,14 +85,14 @@ func main() {
 	flag.StringVar(&cfg.NucleiTags, "nuclei-tags", "hikvision,ezviz,camera,nvr,dvr,iot,exposure,config", "tags cho nuclei")
 
 	poc := flag.Bool("poc", true, "chay POC/check exposure noi bo (redis/mongo/es/memcached/actuator/.git/.env...)")
-	flag.BoolVar(&cfg.Brute, "brute", false, "thu credential: ssh,redis,smb,mysql,postgres,mssql,mongodb,ldap,smtp,pop3,imap,snmp,ftp,telnet,vnc,web")
+	flag.BoolVar(&cfg.Brute, "brute", false, "thu credential: ssh,redis,smb,mysql,postgres,mssql,mongodb,ldap,smtp,pop3,imap,snmp,mqtt,kafka,cassandra,rabbitmq,ftp,telnet,vnc,web")
 	flag.StringVar(&cfg.BruteUsers, "bu", "", "user list cho brute: file hoac 'root,admin' (default built-in)")
 	flag.StringVar(&cfg.BrutePasses, "bp", "", "pass list cho brute: file hoac 'admin,123456' (default built-in)")
 	flag.IntVar(&cfg.BruteThreads, "bt", 8, "so worker brute")
 	flag.IntVar(&cfg.BruteRate, "brate", 20, "gioi han attempt/giay cho brute (0 = khong gioi han)")
 	flag.IntVar(&cfg.BruteMax, "bmax", 200, "so attempt toi da moi host:port (0 = khong gioi han)")
 	btSec := flag.Int("btime", 5, "timeout moi attempt brute (giay)")
-	flag.StringVar(&cfg.BruteServices, "bsvc", "ssh,redis,smb,mysql,postgres,mssql,mongodb,ldap,smtp,pop3,imap,snmp,ftp,telnet,vnc", "service brute duoc phep ('all' = them ca web basic)")
+	flag.StringVar(&cfg.BruteServices, "bsvc", "ssh,redis,smb,mysql,postgres,mssql,mongodb,ldap,smtp,pop3,imap,snmp,mqtt,kafka,cassandra,rabbitmq,ftp,telnet,vnc", "service brute duoc phep ('all' = them ca web basic)")
 	flag.Usage = usage
 	flag.Parse()
 
@@ -284,8 +284,9 @@ func main() {
 		runFollowups(cfg, results, seedURL, outdir)
 	}
 
-	// summary file
+	// summary + report
 	writeSummary(cfg, outdir, results, countHosts(results), webCount, hits, pocs)
+	writeReport(cfg, outdir, results, countHosts(results), webCount, hits, pocs)
 }
 
 func readLines(path string) ([]string, error) {

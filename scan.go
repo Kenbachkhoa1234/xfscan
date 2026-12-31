@@ -54,8 +54,8 @@ var webCandidates = map[int]bool{
 	80: true, 443: true, 902: true, 3000: true, 5000: true, 7001: true,
 	8000: true, 8008: true, 8080: true, 8081: true, 8088: true, 8443: true,
 	8888: true, 9000: true, 9010: true, 9020: true, 9090: true, 9200: true,
-	9443: true, 10250: true, 15672: true, 2375: true, 2376: true, 5984: true,
-	2379: true, 6443: true,
+	9443: true, 10250: true, 15672: true, 15671: true, 2375: true, 2376: true, 5984: true,
+	2379: true, 6443: true, 5601: true,
 }
 
 // Port mà TLS là giao thức đầu tiên cần thử.
@@ -72,6 +72,7 @@ var portService = map[int]string{
 	995: "pop3s", 1080: "socks5", 1433: "mssql", 1521: "oracle",
 	1883: "mqtt", 2049: "nfs", 2181: "zookeeper", 3306: "mysql",
 	3389: "rdp", 5432: "postgresql", 5672: "amqp", 5900: "vnc", 2379: "etcd", 6443: "kubernetes",
+	5601: "kibana", 15671: "rabbitmq-mgmt-tls",
 	5984: "couchdb", 6379: "redis", 7001: "weblogic", 9042: "cassandra",
 	9092: "kafka", 9200: "elasticsearch", 9300: "elasticsearch",
 	11211: "memcached", 15672: "rabbitmq-mgmt", 27017: "mongodb",
@@ -215,6 +216,31 @@ func fingerprint(cfg *Config, r Result) Result {
 	case 161:
 		if r.Service == "" {
 			r.Service = "snmp"
+		}
+		return r
+	case 1433:
+		if r.Service == "" {
+			r.Service = "mssql"
+		}
+		return r
+	case 5432:
+		if r.Service == "" {
+			r.Service = "postgres"
+		}
+		return r
+	case 27017:
+		if r.Service == "" {
+			r.Service = "mongodb"
+		}
+		return r
+	case 9042:
+		if r.Service == "" {
+			r.Service = "cassandra"
+		}
+		return r
+	case 9092:
+		if r.Service == "" {
+			r.Service = "kafka"
 		}
 		return r
 	}
