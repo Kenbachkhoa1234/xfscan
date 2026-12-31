@@ -13,10 +13,10 @@ import (
 	"time"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 // Default ports: nhóm port phổ biến + port thiết bị (cam/IoT/router).
-const defaultPorts = "21,22,23,25,53,80,110,111,135,139,143,161,389,443,445,465,514,587,631,873,993,995,1080,1433,1521,1883,2049,2181,2375,2376,3000,3306,3389,5000,5432,5672,5900,5984,6379,7001,8000,8008,8080,8081,8088,8443,8888,9000,9010,9020,9042,9090,9092,9200,9300,10250,11211,15672,27017,61616"
+const defaultPorts = "21,22,23,25,53,80,110,111,135,139,143,161,389,443,445,465,514,587,631,636,873,993,995,1080,1433,1521,1883,2049,2181,2375,2376,2379,3000,3306,3389,5000,5432,5672,5900,5984,6379,6443,7001,8000,8008,8080,8081,8088,8443,8888,9000,9010,9020,9042,9090,9092,9200,9300,10250,11211,15672,27017,61616"
 
 type Config struct {
 	Host       string
@@ -36,6 +36,8 @@ type Config struct {
 	Tools      string
 	Wordlist   string
 	NucleiTags string
+
+	POC bool
 
 	Brute         bool
 	BruteUsers    string
@@ -82,14 +84,15 @@ func main() {
 	flag.StringVar(&cfg.Wordlist, "wordlist", "", "wordlist cho ffuf")
 	flag.StringVar(&cfg.NucleiTags, "nuclei-tags", "hikvision,ezviz,camera,nvr,dvr,iot,exposure,config", "tags cho nuclei")
 
-	flag.BoolVar(&cfg.Brute, "brute", false, "thu credential: ssh,redis,smb,mysql,postgres,ftp,telnet,vnc")
+	poc := flag.Bool("poc", true, "chay POC/check exposure noi bo (redis/mongo/es/memcached/actuator/.git/.env...)")
+	flag.BoolVar(&cfg.Brute, "brute", false, "thu credential: ssh,redis,smb,mysql,postgres,mssql,mongodb,ldap,smtp,pop3,imap,snmp,ftp,telnet,vnc,web")
 	flag.StringVar(&cfg.BruteUsers, "bu", "", "user list cho brute: file hoac 'root,admin' (default built-in)")
 	flag.StringVar(&cfg.BrutePasses, "bp", "", "pass list cho brute: file hoac 'admin,123456' (default built-in)")
 	flag.IntVar(&cfg.BruteThreads, "bt", 8, "so worker brute")
 	flag.IntVar(&cfg.BruteRate, "brate", 20, "gioi han attempt/giay cho brute (0 = khong gioi han)")
 	flag.IntVar(&cfg.BruteMax, "bmax", 200, "so attempt toi da moi host:port (0 = khong gioi han)")
 	btSec := flag.Int("btime", 5, "timeout moi attempt brute (giay)")
-	flag.StringVar(&cfg.BruteServices, "bsvc", "ssh,redis,smb,mysql,postgres,ftp,telnet,vnc", "service brute duoc phep")
+	flag.StringVar(&cfg.BruteServices, "bsvc", "ssh,redis,smb,mysql,postgres,mssql,mongodb,ldap,smtp,pop3,imap,snmp,ftp,telnet,vnc", "service brute duoc phep ('all' = them ca web basic)")
 	flag.Usage = usage
 	flag.Parse()
 
@@ -97,6 +100,7 @@ func main() {
 		fmt.Println("netprobe", version)
 		return
 	}
+	cfg.POC = *poc
 
 	cfg.Timeout = time.Duration(*timeoutSec) * time.Second
 	cfg.WebTimeout = time.Duration(*webSec) * time.Second
@@ -229,9 +233,12 @@ func main() {
 
 	// ---- stage 1: port scan ----
 	open := scanPorts(cfg, targets, ports)
+	if containsInt(ports, 161) {
+		open = append(open, discoverSNMP(cfg, targets)...)
+	}
 	if len(open) == 0 {
 		fmt.Fprintln(os.Stderr, "khong tim thay port mo")
-		writeSummary(cfg, outdir, nil, 0, 0, nil)
+		writeSummary(cfg, outdir, nil, 0, 0, nil, nil)
 		return
 	}
 
@@ -260,19 +267,25 @@ func main() {
 		fmt.Printf("%s result: %s\n", cyan(cfg, "[*]"), strings.Join(nonEmpty(ndjsonPath, txtPath), "  |  "))
 	}
 
-	// ---- stage 3: brute (neu bat) ----
+	// ---- stage 3: POC noi bo ----
+	var pocs []POCHit
+	if cfg.POC {
+		pocs = runPOCs(cfg, results, outdir)
+	}
+
+	// ---- stage 4: brute (neu bat) ----
 	var hits []BruteHit
 	if cfg.Brute {
 		hits = runBrute(cfg, results, outdir)
 	}
 
-	// ---- stage 4: auto follow-up ----
+	// ---- stage 5: auto follow-up ----
 	if !cfg.NoFollow {
 		runFollowups(cfg, results, seedURL, outdir)
 	}
 
 	// summary file
-	writeSummary(cfg, outdir, results, countHosts(results), webCount, hits)
+	writeSummary(cfg, outdir, results, countHosts(results), webCount, hits, pocs)
 }
 
 func readLines(path string) ([]string, error) {

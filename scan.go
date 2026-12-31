@@ -55,6 +55,7 @@ var webCandidates = map[int]bool{
 	8000: true, 8008: true, 8080: true, 8081: true, 8088: true, 8443: true,
 	8888: true, 9000: true, 9010: true, 9020: true, 9090: true, 9200: true,
 	9443: true, 10250: true, 15672: true, 2375: true, 2376: true, 5984: true,
+	2379: true, 6443: true,
 }
 
 // Port mà TLS là giao thức đầu tiên cần thử.
@@ -70,7 +71,7 @@ var portService = map[int]string{
 	587: "smtp", 631: "ipp", 636: "ldaps", 873: "rsync", 993: "imaps",
 	995: "pop3s", 1080: "socks5", 1433: "mssql", 1521: "oracle",
 	1883: "mqtt", 2049: "nfs", 2181: "zookeeper", 3306: "mysql",
-	3389: "rdp", 5432: "postgresql", 5672: "amqp", 5900: "vnc",
+	3389: "rdp", 5432: "postgresql", 5672: "amqp", 5900: "vnc", 2379: "etcd", 6443: "kubernetes",
 	5984: "couchdb", 6379: "redis", 7001: "weblogic", 9042: "cassandra",
 	9092: "kafka", 9200: "elasticsearch", 9300: "elasticsearch",
 	11211: "memcached", 15672: "rabbitmq-mgmt", 27017: "mongodb",
@@ -211,6 +212,11 @@ func fingerprint(cfg *Config, r Result) Result {
 	case 1883:
 		r.Service = "mqtt"
 		return r
+	case 161:
+		if r.Service == "" {
+			r.Service = "snmp"
+		}
+		return r
 	}
 
 	if webCandidates[r.Port] {
@@ -238,7 +244,9 @@ func fingerprint(cfg *Config, r Result) Result {
 		r.Service = "vmware-auth"
 	}
 	banner := grabBanner(cfg, r.Host, r.Port)
-	r.Banner = banner
+	if banner != "" {
+		r.Banner = banner
+	}
 	if r.Service == "" {
 		svc, confirmed := serviceFromBanner(r.Port, banner)
 		r.Service = svc
@@ -456,6 +464,12 @@ func serviceFromBanner(port int, banner string) (string, bool) {
 	case strings.Contains(banner, "RFB"):
 		return "vnc", true
 	case strings.HasPrefix(banner, "220"):
+		if strings.Contains(lb, "smtp") {
+			return "smtp", true
+		}
+		if strings.Contains(lb, "ftp") {
+			return "ftp", true
+		}
 		if s, ok := portService[port]; ok {
 			return s, true
 		}

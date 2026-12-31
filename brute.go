@@ -45,23 +45,50 @@ type Cred struct {
 
 var defaultBruteUsers = []string{
 	"root", "admin", "administrator", "user", "guest", "ubuntu", "pi", "support", "default", "test",
+	"postgres", "mysql", "anonymous",
 }
 
+// thu tu uu tien: pass pho bien nhat truoc de -bmax khong cat mat co hoi.
 var defaultBrutePasses = []string{
-	"", "admin", "admin123", "password", "123456", "12345678", "123456789",
-	"root", "toor", "ubuntu", "pi", "guest", "test", "1234", "12345",
-	"000000", "888888", "666666", "P@ssw0rd", "Admin@123", "admin@123",
-	"password123", "qwerty", "111111", "123123", "letmein", "welcome",
-	"changeme", "default", "ezviz", "hikvision", "dahua",
+	"", "admin", "123456", "password", "12345", "1234", "admin123", "root", "toor",
+	"888888", "666666", "public", "private", "P@ssw0rd", "Admin@123", "admin@123",
+	"password123", "12345678", "123456789", "guest", "ubuntu", "pi", "test",
+	"000000", "111111", "123123", "qwerty", "letmein", "welcome", "changeme",
+	"default", "ezviz", "hikvision", "dahua", "88888888", "1234567890",
+}
+
+func normalizeBruteSvc(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	switch s {
+	case "postgresql":
+		return "postgres"
+	case "smtps":
+		return "smtp"
+	case "pop3s":
+		return "pop3"
+	case "imaps":
+		return "imap"
+	case "ldaps":
+		return "ldap"
+	}
+	return s
 }
 
 func bruteServiceFor(r Result) string {
-	svc := strings.ToLower(r.Service)
+	svc := normalizeBruteSvc(r.Service)
 	switch svc {
-	case "ssh", "redis", "smb", "mysql", "ftp", "telnet", "vnc":
+	case "ssh", "redis", "smb", "mysql", "postgres", "mssql", "mongodb", "ldap",
+		"smtp", "pop3", "imap", "snmp", "ftp", "telnet", "vnc", "web":
+		if svc == "web" {
+			if r.HTTP != nil && strings.Contains(strings.ToLower(r.HTTP.Auth), "basic") {
+				return "web"
+			}
+			return ""
+		}
 		return svc
-	case "postgresql", "postgres":
-		return "postgres"
+	}
+	if r.HTTP != nil && strings.Contains(strings.ToLower(r.HTTP.Auth), "basic") {
+		return "web"
 	}
 	switch r.Port {
 	case 22:
@@ -74,6 +101,20 @@ func bruteServiceFor(r Result) string {
 		return "mysql"
 	case 5432:
 		return "postgres"
+	case 1433:
+		return "mssql"
+	case 27017:
+		return "mongodb"
+	case 389, 636, 3268, 3269:
+		return "ldap"
+	case 25, 465, 587:
+		return "smtp"
+	case 110, 995:
+		return "pop3"
+	case 143, 993:
+		return "imap"
+	case 161:
+		return "snmp"
 	case 21:
 		return "ftp"
 	case 23:
@@ -82,6 +123,87 @@ func bruteServiceFor(r Result) string {
 		return "vnc"
 	}
 	return ""
+}
+
+func deviceCreds(device string) []Cred {
+	ld := strings.ToLower(device)
+	var out []Cred
+	add := func(u, p string) { out = append(out, Cred{User: u, Pass: p}) }
+	switch {
+	case strings.Contains(ld, "ezviz"):
+		add("admin", "")
+		add("admin", "admin")
+		add("admin", "12345")
+		add("admin", "123456")
+		add("admin", "ezviz")
+		add("admin", "admin123")
+		add("admin", "Hik12345")
+		add("admin", "EZVIZ2015")
+		add("admin", "admin888")
+	case strings.Contains(ld, "hikvision"):
+		add("admin", "12345")
+		add("admin", "admin")
+		add("admin", "")
+		add("admin", "Admin123")
+		add("admin", "hik12345")
+		add("root", "12345")
+		add("root", "root")
+	case strings.Contains(ld, "dahua"):
+		add("admin", "admin")
+		add("admin", "")
+		add("admin", "123456")
+		add("admin", "888888")
+		add("888888", "888888")
+		add("666666", "666666")
+	case strings.Contains(ld, "zte"):
+		add("admin", "admin")
+		add("admin", "")
+		add("admin", "12345")
+		add("admin", "password")
+		add("user", "user")
+		add("telecomadmin", "nE7jA%5m")
+		add("CMCCAdmin", "aDm8H%MdA")
+	case strings.Contains(ld, "mxchip"):
+		add("admin", "admin")
+		add("admin", "")
+		add("admin", "123456")
+		add("admin", "888888")
+		add("root", "admin")
+	}
+	return out
+}
+
+// buildCreds: creds rieng cho tung service + device-aware + pass-major ordering.
+func buildCreds(svc string, r Result, users, passes []string, max int) []Cred {
+	seen := map[string]bool{}
+	var out []Cred
+	add := func(u, p string) {
+		k := u + "\x00" + p
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, Cred{User: u, Pass: p})
+	}
+	if svc == "vnc" || svc == "snmp" {
+		// chi dung password/community, user bi bo qua
+		for _, p := range passes {
+			add("", p)
+		}
+	} else {
+		for _, c := range deviceCreds(r.Device) {
+			add(c.User, c.Pass)
+		}
+		for _, p := range passes {
+			for _, u := range users {
+				add(u, p)
+			}
+		}
+	}
+	if max > 0 && len(out) > max {
+		out = out[:max]
+	}
+	return out
 }
 
 func loadCredList(spec string, defaults []string) []string {
@@ -104,7 +226,11 @@ func loadCredList(spec string, defaults []string) []string {
 func runBrute(cfg *Config, results []Result, outdir string) []BruteHit {
 	allowed := map[string]bool{}
 	for _, s := range splitSpecs(cfg.BruteServices) {
-		s = strings.ToLower(strings.TrimSpace(s))
+		s = normalizeBruteSvc(s)
+		if s == "all" {
+			allowed["all"] = true
+			continue
+		}
 		if s != "" {
 			allowed[s] = true
 		}
@@ -119,7 +245,7 @@ func runBrute(cfg *Config, results []Result, outdir string) []BruteHit {
 	var tasks []bruteTask
 	for _, r := range results {
 		svc := bruteServiceFor(r)
-		if svc == "" || !allowed[svc] {
+		if svc == "" || (!allowed["all"] && !allowed[svc]) {
 			continue
 		}
 		tasks = append(tasks, bruteTask{r: r, svc: svc})
@@ -131,19 +257,8 @@ func runBrute(cfg *Config, results []Result, outdir string) []BruteHit {
 
 	users := loadCredList(cfg.BruteUsers, defaultBruteUsers)
 	passes := loadCredList(cfg.BrutePasses, defaultBrutePasses)
-	var creds []Cred
-	for _, u := range users {
-		for _, p := range passes {
-			creds = append(creds, Cred{User: u, Pass: p})
-		}
-	}
-	if cfg.BruteMax > 0 && len(creds) > cfg.BruteMax {
-		creds = creds[:cfg.BruteMax]
-	}
-	logf("brute: %d service | %d creds/service (users=%d passes=%d cap=%d) threads=%d rate=%d timeout=%s",
-		len(tasks), len(creds), len(users), len(passes), cfg.BruteMax, cfg.BruteThreads, cfg.BruteRate, cfg.BruteTimeout)
 
-	// precheck: service khong dat mat khau (redis/vnc)
+	// precheck: service khong dat mat khau (redis/vnc/mongodb)
 	var active []bruteTask
 	var hits []BruteHit
 	var mu sync.Mutex
@@ -158,7 +273,19 @@ func runBrute(cfg *Config, results []Result, outdir string) []BruteHit {
 		}
 		active = append(active, t)
 	}
-	if len(active) == 0 || len(creds) == 0 {
+
+	taskCreds := make([][]Cred, len(active))
+	maxCreds := 0
+	for i, t := range active {
+		cs := buildCreds(t.svc, t.r, users, passes, cfg.BruteMax)
+		taskCreds[i] = cs
+		if len(cs) > maxCreds {
+			maxCreds = len(cs)
+		}
+	}
+	logf("brute: %d service | creds toi da %d/service (users=%d passes=%d cap=%d) threads=%d rate=%d timeout=%s",
+		len(tasks), maxCreds, len(users), len(passes), cfg.BruteMax, cfg.BruteThreads, cfg.BruteRate, cfg.BruteTimeout)
+	if len(active) == 0 || maxCreds == 0 {
 		return writeBruteHits(cfg, outdir, hits)
 	}
 
@@ -204,7 +331,7 @@ func runBrute(cfg *Config, results []Result, outdir string) []BruteHit {
 					<-limiter
 				}
 				t := active[j.taskIdx]
-				status, detail := bruteAttempt(cfg, t.svc, t.r.Host, t.r.Port, j.cred.User, j.cred.Pass, cfg.BruteTimeout)
+				status, detail := bruteAttemptTask(cfg, t.r, t.svc, j.cred, cfg.BruteTimeout)
 				switch status {
 				case attemptSuccess:
 					if st.done.CompareAndSwap(false, true) {
@@ -238,7 +365,7 @@ func runBrute(cfg *Config, results []Result, outdir string) []BruteHit {
 		if !cfg.Silent {
 			fmt.Printf("%s brute %s %s:%d ...\n", dim(cfg, "[*]"), t.svc, t.r.Host, t.r.Port)
 		}
-		for _, c := range creds {
+		for _, c := range taskCreds[ti] {
 			jobs <- bruteJob{taskIdx: ti, cred: c}
 		}
 	}
@@ -288,6 +415,20 @@ func writeBruteHits(cfg *Config, outdir string, hits []BruteHit) []BruteHit {
 	return hits
 }
 
+func bruteAttemptTask(cfg *Config, r Result, svc string, cred Cred, timeout time.Duration) (attemptStatus, string) {
+	if svc == "web" {
+		base := ""
+		if r.HTTP != nil {
+			base = r.HTTP.URL
+		}
+		if base == "" {
+			base = fmt.Sprintf("http://%s:%d/", r.Host, r.Port)
+		}
+		return webAttemptURL(base, cred.User, cred.Pass, timeout)
+	}
+	return bruteAttempt(cfg, svc, r.Host, r.Port, cred.User, cred.Pass, timeout)
+}
+
 func bruteAttempt(cfg *Config, svc, host string, port int, user, pass string, timeout time.Duration) (attemptStatus, string) {
 	switch svc {
 	case "ssh":
@@ -304,6 +445,20 @@ func bruteAttempt(cfg *Config, svc, host string, port int, user, pass string, ti
 		return mysqlAttempt(host, port, user, pass, timeout)
 	case "postgres":
 		return postgresAttempt(host, port, user, pass, timeout)
+	case "mssql":
+		return mssqlAttempt(host, port, user, pass, timeout)
+	case "mongodb":
+		return mongoAttempt(host, port, user, pass, timeout)
+	case "ldap":
+		return ldapAttempt(host, port, user, pass, timeout)
+	case "smtp":
+		return smtpAttempt(host, port, user, pass, timeout)
+	case "pop3":
+		return pop3Attempt(host, port, user, pass, timeout)
+	case "imap":
+		return imapAttempt(host, port, user, pass, timeout)
+	case "snmp":
+		return snmpAttempt(host, port, pass, timeout)
 	case "smb":
 		return smbAttempt(host, port, user, pass, timeout)
 	}
@@ -317,6 +472,9 @@ func brutePrecheck(cfg *Config, svc, host string, port int) (bool, string) {
 		return ok, detail
 	case "vnc":
 		ok, detail, _ := vncNoAuth(host, port, cfg.BruteTimeout)
+		return ok, detail
+	case "mongodb":
+		ok, detail, _ := mongoNoAuth(host, port, cfg.BruteTimeout)
 		return ok, detail
 	}
 	return false, ""
